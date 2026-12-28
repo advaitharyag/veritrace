@@ -1,55 +1,42 @@
-# Prerequisites
-*.d
+# Build directories and outputs
+build/
+out/
+cmake-build-*/
 
-# Object files
-*.o
-*.ko
+# Object files, libraries, binaries
 *.obj
-*.elf
-
-# Linker output
-*.ilk
-*.map
-*.exp
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Libraries
-*.lib
+*.o
 *.a
-*.la
-*.lo
-
-# Shared objects (inc. Windows DLLs)
+*.lib
+*.exe
 *.dll
 *.so
-*.so.*
 *.dylib
-
-# Executables
-*.exe
-*.out
 *.app
-*.i*86
-*.x86_64
+*.elf
+*.bin
 *.hex
-
-# Debug files
-*.dSYM/
-*.su
-*.idb
+*.map
+*.ilk
+*.exp
 *.pdb
-
-# Kernel Module Compile Results
-*.mod*
-*.cmd
-.tmp_versions/
-modules.order
-Module.symvers
-Mkfile.old
-dkms.conf
-
-# debug information files
+*.idb
 *.dwo
+*.d
+
+# Editor and IDE state
+.vs/
+.vscode/
+.cache/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Test and coverage artifacts
+Testing/
+*.gcda
+*.gcno
+*.gcov
+coverage/
