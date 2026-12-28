@@ -12,3 +12,8 @@ add_executable(test_parser_sync test_parser_sync.cpp)
 target_link_libraries(test_parser_sync PRIVATE vt_core)
 
 add_test(NAME test_parser_sync COMMAND test_parser_sync)
+
+add_executable(test_erc_rules test_erc_rules.cpp)
+target_link_libraries(test_erc_rules PRIVATE vt_core)
+
+add_test(NAME test_erc_rules COMMAND test_erc_rules)
