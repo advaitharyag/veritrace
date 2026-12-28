@@ -1,5 +1,7 @@
 #include "matrix.h"
 #include "mna.h"
+#include "si_math.h"
+#include "thermal.h"
 
 #include <cmath>
 #include <cstdio>
@@ -505,6 +507,101 @@ static void test_rc_transient(void) {
     vt_mna_free(s);
 }
 
+static void test_thermal_diffusion(void) {
+    vt_thermal *th = vt_thermal_new(21, 21, 1e-3);
+    int iters = 0;
+    double t1_center, t1_edge, t1_corner, t1_diag;
+    double tc2;
+
+    CHECK(th != NULL);
+    CHECK(vt_thermal_set_env(th, 1.0, 10.0, 25.0, 1.6e-3) == 0);
+    CHECK(vt_thermal_add_power(th, 10, 10, 1.0) == 0);
+    CHECK(vt_thermal_solve(th, 1e-6, 100000, &iters) == 0);
+    CHECK(iters > 0);
+
+    t1_center = vt_thermal_temp(th, 10, 10);
+    t1_edge = vt_thermal_temp(th, 10, 0);
+    t1_corner = vt_thermal_temp(th, 0, 0);
+    t1_diag = vt_thermal_temp(th, 13, 7);
+
+    /* heat spreads outward and cools toward the convective boundary */
+    CHECK(t1_center > t1_edge);
+    CHECK(t1_edge > t1_corner);
+    CHECK(t1_center > 25.0);
+    CHECK(vt_thermal_temp(th, 11, 10) < t1_center);
+    CHECK(vt_thermal_temp(th, 12, 10) < vt_thermal_temp(th, 11, 10));
+
+    /* symmetric source on a symmetric grid: diagonal symmetry */
+    CHECK_NEAR(t1_diag, vt_thermal_temp(th, 7, 13), 1e-3);
+
+    /* the hottest cell is the injected one */
+    {
+        int mx = -1, my = -1;
+        double tmax = vt_thermal_max(th, &mx, &my);
+        CHECK_NEAR(tmax, t1_center, 1e-12);
+        CHECK(mx == 10 && my == 10);
+    }
+    vt_thermal_free(th);
+
+    /* linearity: doubling the power doubles the rise above ambient */
+    th = vt_thermal_new(21, 21, 1e-3);
+    CHECK(vt_thermal_set_env(th, 1.0, 10.0, 25.0, 1.6e-3) == 0);
+    CHECK(vt_thermal_add_power(th, 10, 10, 2.0) == 0);
+    CHECK(vt_thermal_solve(th, 1e-6, 100000, &iters) == 0);
+    tc2 = vt_thermal_temp(th, 10, 10);
+    CHECK_NEAR(tc2 - 25.0, 2.0 * (t1_center - 25.0), 1e-3);
+    vt_thermal_free(th);
+
+    /* no sources: the field stays at ambient */
+    th = vt_thermal_new(21, 21, 1e-3);
+    CHECK(vt_thermal_set_env(th, 1.0, 10.0, 25.0, 1.6e-3) == 0);
+    CHECK(vt_thermal_solve(th, 1e-6, 100, &iters) == 0);
+    CHECK_NEAR(vt_thermal_temp(th, 5, 5), 25.0, 1e-12);
+    vt_thermal_free(th);
+}
+
+static void test_si_microstrip(void) {
+    double u = 0.0, w, z_lo, z_hi;
+    double db_near, db_far, db_long;
+
+    /* Hammerstad-Jensen limits: er_eff approaches er for wide strips
+       and grows monotonically with u */
+    CHECK(vt_si_er_eff(1000.0, 4.5) > 4.4);
+    CHECK(vt_si_er_eff(1000.0, 4.5) <= 4.5);
+    CHECK(vt_si_er_eff(1.0, 4.5) < vt_si_er_eff(2.0, 4.5));
+    CHECK(vt_si_er_eff(2.0, 4.5) < vt_si_er_eff(10.0, 4.5));
+
+    /* 50 ohm on an FR4-like stackup, round-tripped through the
+       inverse width solver */
+    w = vt_si_width_for_z0(50.0, 1.6e-3, 4.5, &u);
+    CHECK(w > 2.5e-3 && w < 3.5e-3);
+    CHECK_NEAR(u * 1.6e-3, w, 1e-12);
+    CHECK_NEAR(vt_si_z0(w, 1.6e-3, 4.5), 50.0, 0.05);
+
+    /* Z0 falls monotonically with width */
+    CHECK(vt_si_z0(1e-3, 1.6e-3, 4.5) > vt_si_z0(2e-3, 1.6e-3, 4.5));
+    CHECK(vt_si_z0(2e-3, 1.6e-3, 4.5) > vt_si_z0(3e-3, 1.6e-3, 4.5));
+
+    /* narrow/wide branches stay continuous across u = 1 */
+    z_lo = vt_si_z0(0.999e-3, 1e-3, 4.5);
+    z_hi = vt_si_z0(1.001e-3, 1e-3, 4.5);
+    CHECK(fabs(z_lo - z_hi) / z_lo < 0.015);
+
+    /* propagation delay */
+    CHECK_NEAR(vt_si_delay_per_m(4.5), sqrt(4.5) / 299792458.0, 1e-15);
+
+    /* crosstalk: tighter spacing couples more, longer runs couple more */
+    db_near = vt_si_crosstalk_next_db(0.25e-3, 0.2e-3, 1.6e-3, 4.5,
+                                      20e-3, 1e-9);
+    db_far = vt_si_crosstalk_next_db(0.25e-3, 2.0e-3, 1.6e-3, 4.5,
+                                     20e-3, 1e-9);
+    db_long = vt_si_crosstalk_next_db(0.25e-3, 0.2e-3, 1.6e-3, 4.5,
+                                      80e-3, 1e-9);
+    CHECK(db_near < 0.0);
+    CHECK(db_near > db_far);
+    CHECK(db_long >= db_near);
+}
+
 int main(void) {
     test_real_lu_solve();
     test_partial_pivoting();
@@ -518,6 +615,8 @@ int main(void) {
     test_nmos_switch();
     test_ldo_regulator();
     test_rc_transient();
+    test_thermal_diffusion();
+    test_si_microstrip();
 
     if (g_failures != 0) {
         std::printf("mna math tests: %d failure(s)\n", g_failures);
