@@ -2,3 +2,8 @@ add_executable(test_mna_math test_mna_math.cpp)
 target_link_libraries(test_mna_math PRIVATE vt_kernel)
 
 add_test(NAME test_mna_math COMMAND test_mna_math)
+
+add_executable(test_lexer test_lexer.cpp)
+target_link_libraries(test_lexer PRIVATE vt_core)
+
+add_test(NAME test_lexer COMMAND test_lexer)
