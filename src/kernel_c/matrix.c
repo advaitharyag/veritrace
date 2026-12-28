@@ -67,6 +67,14 @@ double vt_mat_get(const vt_mat *m, int r, int c) {
     return m->data[r * m->cols + c];
 }
 
+void vt_mat_add(vt_mat *m, int r, int c, double v) {
+    if (!m || r < 0 || r >= m->rows || c < 0 || c >= m->cols) {
+        return;
+    }
+    m->data[r * m->cols + c] += v;
+    m->factored = 0;
+}
+
 int vt_mat_lu_factor(vt_mat *m) {
     int n, i, j, k, p;
     double scale = 0.0, mx, tol, aii;
@@ -269,6 +277,15 @@ void vt_cmat_get(const vt_cmat *m, int r, int c, double *re, double *im) {
     }
     if (re) *re = m->re[r * m->cols + c];
     if (im) *im = m->im[r * m->cols + c];
+}
+
+void vt_cmat_add(vt_cmat *m, int r, int c, double re, double im) {
+    if (!m || r < 0 || r >= m->rows || c < 0 || c >= m->cols) {
+        return;
+    }
+    m->re[r * m->cols + c] += re;
+    m->im[r * m->cols + c] += im;
+    m->factored = 0;
 }
 
 int vt_cmat_lu_factor(vt_cmat *m) {

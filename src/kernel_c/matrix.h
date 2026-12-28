@@ -38,6 +38,7 @@ void vt_mat_free(vt_mat *m);
 void vt_mat_zero(vt_mat *m);
 int vt_mat_set(vt_mat *m, int r, int c, double v);
 double vt_mat_get(const vt_mat *m, int r, int c);
+void vt_mat_add(vt_mat *m, int r, int c, double v);
 
 /* In-place LU decomposition with partial pivoting on square matrices.
    Returns 0 on success, -1 if the matrix is not square or a pivot below
@@ -57,6 +58,7 @@ void vt_cmat_free(vt_cmat *m);
 void vt_cmat_zero(vt_cmat *m);
 void vt_cmat_set(vt_cmat *m, int r, int c, double re, double im);
 void vt_cmat_get(const vt_cmat *m, int r, int c, double *re, double *im);
+void vt_cmat_add(vt_cmat *m, int r, int c, double re, double im);
 
 /* In-place complex LU with partial pivoting on the pivot magnitude.
    Returns 0 on success, -1 if not square or numerically singular. */
