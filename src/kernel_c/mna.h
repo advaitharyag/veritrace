@@ -62,6 +62,11 @@ int vt_mna_elem_count(const vt_mna *s);
    sources between transient steps). Returns 0 or -1. */
 int vt_mna_set_elem_val(vt_mna *s, int idx, double val);
 
+/* Per-step callback invoked before each transient step stamps the system.
+   Co-simulation uses it to update time-varying Thevenin source values. */
+typedef void (*vt_mna_step_fn)(void *user_data, int step, double t);
+void vt_mna_set_step_hook(vt_mna *s, vt_mna_step_fn fn, void *user_data);
+
 /* DC operating point via damped Newton-Raphson. A Gmin = 1e-12 S shunt
    conductance keeps floating nodes solvable. v_out holds node_count
    voltages (index 0 = ground). Returns 0 when the max KCL residual is

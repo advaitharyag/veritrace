@@ -32,6 +32,8 @@ struct vt_mna {
     double *hist_c_i;
     double *hist_l_v;
     double *hist_l_i;
+    vt_mna_step_fn step_fn;
+    void *step_user;
 };
 
 static double node_v(const double *x, int node) {
@@ -270,6 +272,14 @@ int vt_mna_set_elem_val(vt_mna *s, int idx, double val) {
     }
     s->elems[idx].val = val;
     return 0;
+}
+
+void vt_mna_set_step_hook(vt_mna *s, vt_mna_step_fn fn, void *user_data) {
+    if (!s) {
+        return;
+    }
+    s->step_fn = fn;
+    s->step_user = user_data;
 }
 
 /* Shared DC/transient stamping of one element into F and J. The DC and
@@ -924,6 +934,11 @@ int vt_mna_transient(vt_mna *s, double t0, double t1, double dt,
     for (step = 1; step <= n_steps; step++) {
         int ok = -1;
         iter = 0;
+        /* Let co-simulation update time-varying sources before stamping
+           this step; the value stays constant across the Newton loop. */
+        if (s->step_fn) {
+            s->step_fn(s->step_user, step, t0 + step * dt);
+        }
         for (; iter < VT_MNA_TRAN_MAX_ITER; iter++) {
             double mx = 0.0, scale, res = 0.0;
             tran_build(s, x, nv, bmap, dt, F, J);
