@@ -6,6 +6,8 @@ add_library(vt_core STATIC
     netlist.cpp
     erc.cpp
     cosim.cpp
+    fw_gen.cpp
+    bench_gen.cpp
 )
 target_include_directories(vt_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vt_core PUBLIC vt_kernel)
