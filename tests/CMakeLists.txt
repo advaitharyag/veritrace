@@ -17,3 +17,11 @@ add_executable(test_erc_rules test_erc_rules.cpp)
 target_link_libraries(test_erc_rules PRIVATE vt_core)
 
 add_test(NAME test_erc_rules COMMAND test_erc_rules)
+
+add_executable(test_cosim_fwgen test_cosim_fwgen.cpp)
+target_link_libraries(test_cosim_fwgen PRIVATE vt_core)
+target_compile_definitions(test_cosim_fwgen PRIVATE
+    VT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    VT_C_COMPILER="${CMAKE_C_COMPILER}")
+
+add_test(NAME test_cosim_fwgen COMMAND test_cosim_fwgen)

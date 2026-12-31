@@ -1195,22 +1195,53 @@ bool vt_cosim_run_iverilog(const std::string& verilog_path,
         for (size_t i = 0; i < reset_ports.size(); i++) {
             os << "        " << reset_ports[i] << " = 1'b0;\n";
         }
-        std::vector<CosimStimulus> evs = opts.stimulus;
+        /* Each stimulus drives its input to level during [t_start, t_end)
+           and back to the input default at t_end; events are emitted as
+           cumulative delays in time order. */
+        struct StimEvent {
+            double t;
+            std::string input;
+            int level;
+        };
+        std::vector<StimEvent> evs;
+        for (size_t i = 0; i < opts.stimulus.size(); i++) {
+            const CosimStimulus& st = opts.stimulus[i];
+            if (is_reset_port(st.input)) {
+                continue;
+            }
+            int def = 0;
+            std::map<std::string, int>::const_iterator it =
+                opts.input_defaults.find(st.input);
+            if (it != opts.input_defaults.end()) {
+                def = it->second;
+            }
+            StimEvent start;
+            start.t = st.t_start;
+            start.input = st.input;
+            start.level = st.level;
+            evs.push_back(start);
+            if (st.t_end > st.t_start) {
+                StimEvent stop;
+                stop.t = st.t_end;
+                stop.input = st.input;
+                stop.level = def;
+                evs.push_back(stop);
+            }
+        }
         std::stable_sort(evs.begin(), evs.end(),
-                         [](const CosimStimulus& a, const CosimStimulus& b) {
-                             return a.t_start < b.t_start;
+                         [](const StimEvent& a, const StimEvent& b) {
+                             return a.t < b.t;
                          });
         double cur_t = 0.0;
         for (size_t i = 0; i < evs.size(); i++) {
-            const CosimStimulus& st = evs[i];
-            if (is_reset_port(st.input) || st.t_start < cur_t) {
-                continue;
-            }
             long long dt_ps =
-                (long long)std::llround((st.t_start - cur_t) * 1e12);
-            os << "        #" << dt_ps << " " << st.input << " = " << st.level
-               << ";\n";
-            cur_t = st.t_start;
+                (long long)std::llround((evs[i].t - cur_t) * 1e12);
+            if (dt_ps < 0) {
+                dt_ps = 0;
+            }
+            os << "        #" << dt_ps << " " << evs[i].input << " = "
+               << evs[i].level << ";\n";
+            cur_t = evs[i].t;
         }
         os << "    end\n";
         for (size_t i = 0; i < reset_ports.size(); i++) {
