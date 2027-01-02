@@ -1581,12 +1581,8 @@ bool vt_cosim_build_analog(const Netlist& nl,
         out.net_node[name] = idx;
         return idx;
     };
-    for (size_t i = 0; i < nl.nets.size(); i++) {
-        if (add_node(nl.nets[i]) < 0) {
-            err = "node allocation failed for net " + nl.nets[i];
-            return false;
-        }
-    }
+    /* Nodes are created on demand by the stamps below; nets that touch no
+       element (spare header pins, bus nets) stay out of the MNA system. */
     for (size_t i = 0; i < nl.comps.size(); i++) {
         const NetlistComp& comp = nl.comps[i];
         if (!comp.is_passive) {
@@ -1614,9 +1610,46 @@ bool vt_cosim_build_analog(const Netlist& nl,
         e.val = comp.value;
         e.n_p = na;
         e.n_m = nb;
-        if (vt_mna_add_elem(out.s, &e) < 0) {
+        int idx = vt_mna_add_elem(out.s, &e);
+        if (idx < 0) {
             err = "element add failed for " + comp.ref;
             return false;
+        }
+        out.comp_elem[comp.ref] = idx;
+    }
+    auto pin_net = [&](const std::string& ref, const std::string& pin,
+                       std::string& net) -> bool {
+        for (size_t pi = 0; pi < nl.pins.size(); pi++) {
+            if (nl.pins[pi].ref == ref && nl.pins[pi].pin == pin) {
+                net = nl.pins[pi].net;
+                return true;
+            }
+        }
+        return false;
+    };
+    auto attr_num = [&](const NetlistComp& c, const char* name,
+                        double& val) -> bool {
+        std::map<std::string, double>::const_iterator it =
+            c.num_attrs.find(name);
+        if (it == c.num_attrs.end()) {
+            return false;
+        }
+        val = it->second;
+        return true;
+    };
+    /* A rail driven by an LDO output pin is held by the LDO model itself;
+       an ideal source in parallel would leave the branch currents
+       undetermined. */
+    std::set<std::string> ldo_out_nets;
+    for (size_t i = 0; i < nl.comps.size(); i++) {
+        const NetlistComp& comp = nl.comps[i];
+        if (comp.is_passive ||
+            comp.part_name.compare(0, 8, "AMS1117-") != 0) {
+            continue;
+        }
+        std::string nout;
+        if (pin_net(comp.ref, "VOUT", nout)) {
+            ldo_out_nets.insert(nout);
         }
     }
     for (std::map<std::string, double>::const_iterator it = nl.rails.begin();
@@ -1626,16 +1659,142 @@ bool vt_cosim_build_analog(const Netlist& nl,
             err = "missing node for rail " + it->first;
             return false;
         }
+        if (ldo_out_nets.count(it->first)) {
+            continue;
+        }
         vt_mna_elem e;
         memset(&e, 0, sizeof(e));
         e.kind = VT_MNA_VSRC;
         e.val = it->second;
         e.n_p = n;
         e.n_m = 0;
-        if (vt_mna_add_elem(out.s, &e) < 0) {
+        int idx = vt_mna_add_elem(out.s, &e);
+        if (idx < 0) {
             err = "rail source add failed for " + it->first;
             return false;
         }
+        out.rail_elem[it->first] = idx;
+    }
+    for (size_t i = 0; i < nl.comps.size(); i++) {
+        const NetlistComp& comp = nl.comps[i];
+        if (comp.is_passive) {
+            continue;
+        }
+        vt_mna_elem e;
+        memset(&e, 0, sizeof(e));
+        if (comp.category == "led") {
+            std::string na, nk;
+            if (!pin_net(comp.ref, "A", na) || !pin_net(comp.ref, "K", nk)) {
+                err = "LED " + comp.ref + " needs A and K connected";
+                return false;
+            }
+            int np = add_node(na);
+            int nm = add_node(nk);
+            if (np < 0 || nm < 0) {
+                err = "missing node for component " + comp.ref;
+                return false;
+            }
+            /* Vf is quoted at the rated test current; fold the series
+               resistance into the junction voltage and solve Is from the
+               Shockley law. */
+            double vf = 2.0;
+            double inom = 0.02;
+            attr_num(comp, "vf", vf);
+            attr_num(comp, "max_i", inom);
+            if (inom <= 0.0) {
+                inom = 0.02;
+            }
+            double n_exp = 1.8;
+            double rs = 5.0;
+            double vd = vf - inom * rs;
+            if (vd < 0.5) {
+                vd = 0.5;
+            }
+            e.kind = VT_MNA_LED;
+            e.n_p = np;
+            e.n_m = nm;
+            e.n_exp = n_exp;
+            e.rs = rs;
+            e.isat = inom / (std::exp(vd / (n_exp * VT_MNA_VT)) - 1.0);
+        } else if (comp.category == "diode") {
+            std::string na, nk;
+            if (!pin_net(comp.ref, "A", na) || !pin_net(comp.ref, "K", nk)) {
+                err = "diode " + comp.ref + " needs A and K connected";
+                return false;
+            }
+            int np = add_node(na);
+            int nm = add_node(nk);
+            if (np < 0 || nm < 0) {
+                err = "missing node for component " + comp.ref;
+                return false;
+            }
+            /* 1N4148 SPICE parameters: Is 2.52 nA, N 1.752, Rs 0.568 ohm */
+            e.kind = VT_MNA_DIODE;
+            e.n_p = np;
+            e.n_m = nm;
+            e.isat = 2.52e-9;
+            e.n_exp = 1.752;
+            e.rs = 0.568;
+        } else if (comp.category == "mosfet") {
+            std::string ng, nd, ns;
+            if (!pin_net(comp.ref, "G", ng) || !pin_net(comp.ref, "D", nd) ||
+                !pin_net(comp.ref, "S", ns)) {
+                err = "MOSFET " + comp.ref + " needs G, D and S connected";
+                return false;
+            }
+            int ngn = add_node(ng);
+            int ndn = add_node(nd);
+            int nsn = add_node(ns);
+            if (ngn < 0 || ndn < 0 || nsn < 0) {
+                err = "missing node for component " + comp.ref;
+                return false;
+            }
+            /* 2N7002: Vgs(th) 2.1 V, kn sized for 5 ohm Rds(on) at
+               Vgs = 5 V, channel-length modulation 0.01 /V */
+            e.kind = VT_MNA_NMOS;
+            e.n_p = ndn;
+            e.n_m = nsn;
+            e.n_g = ngn;
+            e.vth = 2.1;
+            e.kn = 0.07;
+            e.lambda = 0.01;
+        } else if (comp.part_name.compare(0, 8, "AMS1117-") == 0) {
+            std::string nin, nout, ngnd;
+            if (!pin_net(comp.ref, "VIN", nin) ||
+                !pin_net(comp.ref, "VOUT", nout) ||
+                !pin_net(comp.ref, "GND", ngnd)) {
+                err = "LDO " + comp.ref + " needs VIN, VOUT and GND connected";
+                return false;
+            }
+            int np = add_node(nout);
+            int nm = add_node(ngnd);
+            int ngn = add_node(nin);
+            if (np < 0 || nm < 0 || ngn < 0) {
+                err = "missing node for component " + comp.ref;
+                return false;
+            }
+            /* closed-loop output resistance and 5 mA quiescent current
+               from the AMS1117 datasheet */
+            e.kind = VT_MNA_LDO;
+            e.n_p = np;
+            e.n_m = nm;
+            e.n_g = ngn;
+            e.vset = std::atof(comp.part_name.c_str() + 8);
+            if (!(e.vset > 0.0)) {
+                err = "cannot read LDO setpoint from " + comp.part_name;
+                return false;
+            }
+            e.ron = 0.05;
+            e.iq = 0.005;
+        } else {
+            continue;
+        }
+        int idx = vt_mna_add_elem(out.s, &e);
+        if (idx < 0) {
+            err = "element add failed for " + comp.ref;
+            return false;
+        }
+        out.comp_elem[comp.ref] = idx;
     }
     /* Thevenin sources. Defaults when the .vtc block omits attributes:
        vhigh 5 V, vlow 0 V, rout 1 ohm. */

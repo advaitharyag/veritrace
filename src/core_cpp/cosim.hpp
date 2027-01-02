@@ -129,6 +129,8 @@ struct TheveninSource {
 struct CosimAnalog {
     vt_mna *s;                            /* owned; caller calls vt_mna_free */
     std::map<std::string, int> net_node;  /* net name -> MNA node index */
+    std::map<std::string, int> comp_elem; /* component ref -> element index */
+    std::map<std::string, int> rail_elem; /* power rail -> VSRC element index */
     std::vector<TheveninSource> thev;
 
     CosimAnalog() : s(NULL) {}
@@ -142,10 +144,16 @@ struct CosimDriver {
 /* Builds the analog circuit from the netlist: passives R/C/L between
    their nets, an ideal voltage source per power rail, and one Thevenin
    source per verilog out target (VSRC from the target net to an internal
-   node, then rout from that node to ground). IC pins are treated as
-   high-impedance; device models for diodes, LEDs, NMOS and LDO parts
-   arrive with the Phase 5 device mapping. Returns false with err set on
-   allocation or missing-target failures. */
+   node, then rout from that node to ground). Library parts are mapped to
+   their device models: category "led" to the exponential LED with its
+   emission current derived from the vf and max_i attributes (2.0 V at
+   20 mA when absent, 5 ohm series resistance), category "diode" to the
+   1N4148 diode, category "mosfet" to the level-1 2N7002 NMOS switch and
+   AMS1117-x.y to the behavioral LDO whose setpoint comes from the part
+   name. Remaining IC pins are treated as high-impedance. comp_elem and
+   rail_elem record the element index of every stamped component and rail
+   source. Returns false with err set on allocation, missing-pin or
+   missing-target failures. */
 bool vt_cosim_build_analog(const Netlist& nl,
                            const std::vector<VerilogBlock>& blocks,
                            const CosimResult& res,
