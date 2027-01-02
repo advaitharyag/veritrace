@@ -22,4 +22,5 @@ enable_testing()
 
 add_subdirectory(src/kernel_c)
 add_subdirectory(src/core_cpp)
+add_subdirectory(src/cli)
 add_subdirectory(tests)

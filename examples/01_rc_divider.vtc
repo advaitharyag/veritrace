@@ -1,0 +1,33 @@
+// 01_rc_divider: RC voltage divider and first-order low-pass filter.
+// VIN 5 V -- R1 10k -- vout -- (R2 20k || C1 100nF) -- GND
+// Exact DC output 5 V * 20k / 30k = 3.3333 V, corner at 238.732 Hz.
+
+circuit "01_rc_divider" {
+    power VIN = 5.0V
+
+    R1 = 10k { pkg: "0603", tol: 1%, max_power: 0.1W }
+    R2 = 20k { pkg: "0603", tol: 1%, max_power: 0.1W }
+    C1 = 100nF { pkg: "0603", rating: 25V }
+
+    VIN -- R1 -- vout -- (R2, C1) -- GND
+
+    simulate {
+        op
+        ac 1Hz to 1MHz points 60
+        tran 0 to 5ms step 20us
+    }
+
+    test "vout_dc" {
+        voltage vout = 3.3333V +- 0.5%
+    }
+
+    board {
+        size 30mm, 20mm
+        stackup "2L_FR4_1.6mm" { er: 4.5, copper: 35um, dielectric: 1.53mm }
+        plane GND on B.Cu
+        place R1 at 10mm, 10mm rot 0
+        place R2 at 20mm, 10mm rot 0
+        place C1 at 25mm, 10mm rot 90
+        route all width 0.25mm clearance 0.20mm
+    }
+}

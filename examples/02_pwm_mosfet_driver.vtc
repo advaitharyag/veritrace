@@ -1,0 +1,51 @@
+// 02_pwm_mosfet_driver: low-side NMOS switch driven by the Verilog
+// dead-time PWM controller. The gate sees a 5 V / 50 ohm Thevenin source
+// through a 100 ohm gate resistor, the 2N7002 drain switches a 100 ohm
+// load from the 12 V rail and a 1N4148 clamps the drain node. The
+// transient co-simulation runs two 1 ms PWM periods at 50 % duty; the
+// load resistor dissipates about 0.6 W average and becomes the hotspot
+// of the board thermal solve.
+
+circuit "02_pwm_mosfet_driver" {
+    power VCC = 12.0V
+
+    verilog pwm_drv "hdl/pwm_controller.v" {
+        param DUTY = 50
+        clock 100kHz
+        out pwm_hi -> gate_drv { vhigh: 5.0V, vlow: 0.0V, rout: 50ohm }
+    }
+
+    R_G = 100 { pkg: "0603", tol: 1%, max_power: 0.1W }
+    R_L = 100 { pkg: "1206", tol: 1%, max_power: 0.75W }
+    M1 = part("NMOS_2N7002")
+    D1 = part("DIODE_1N4148")
+
+    gate_drv -- R_G -- gate
+    gate -- M1.G
+    VCC -- R_L -- drain -- M1.D
+    VCC -- D1.K
+    drain -- D1.A
+    M1.S -- GND
+
+    simulate {
+        op
+        tran 0 to 2ms step 5us
+    }
+
+    test "gate_low_dc" {
+        voltage gate = 0.0V +- 0.1V
+    }
+    test "drain_off_dc" {
+        voltage drain = 12.0V +- 2%
+    }
+
+    board {
+        size 30mm, 24mm
+        stackup "2L_FR4_1.6mm" { er: 4.5, copper: 35um, dielectric: 1.53mm }
+        place R_G at 8mm, 8mm rot 0
+        place M1 at 16mm, 10mm rot 0
+        place R_L at 23mm, 9mm rot 0
+        place D1 at 23mm, 17mm rot 0
+        route all width 0.25mm clearance 0.20mm
+    }
+}

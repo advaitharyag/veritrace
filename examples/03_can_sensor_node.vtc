@@ -1,0 +1,93 @@
+// 03_can_sensor_node: 5 V to 3.3 V LDO, Cortex-M4 sensor node and CAN
+// transceiver on a two-layer board. Two deliberate demo defects:
+//   - adc_sense sits at 5 V * 20k / (10k + 20k) = 3.333 V, above the
+//     3.3 V absolute maximum of the U2.ADC0 pin -> ERC overvoltage error.
+//   - the B.Cu ground plane carries a 4 mm x 28 mm slot (gnd_slot) that
+//     every left-to-right signal trace crosses -> SI return-path X-Ray
+//     hits, and the 0.25 mm adc_sense trace over 1.53 mm FR4 misses its
+//     50 ohm target -> SI Z0 violation.
+
+circuit "03_can_sensor_node" {
+    power VCC_5V = 5.0V
+    power VCC_3V3 = 3.3V
+
+    U1 = part("AMS1117-3.3")
+    U2 = part("MCU_CORTEX_M4")
+    U3 = part("TJA1051T")
+    R1 = 10k { pkg: "0603", tol: 1%, max_power: 0.1W }
+    R2 = 20k { pkg: "0603", tol: 1%, max_power: 0.1W }
+    C1 = 100nF { pkg: "0603", rating: 25V }
+    C_IN = 10uF { pkg: "0805", rating: 16V }
+    C_OUT = 22uF { pkg: "0805", rating: 16V }
+    D1 = part("LED_RED") { vf: 2.0V, max_i: 20mA }
+    R_LED = 220
+    R_SDA = 4.7k { pkg: "0603", tol: 1% }
+
+    VCC_5V -- U1.VIN
+    VCC_5V -- C_IN -- GND
+    U1.VOUT -- VCC_3V3 -- C_OUT -- GND
+    U1.GND -- GND
+    VCC_3V3 -- U2.VDD
+    GND -- U2.VSS
+    VCC_3V3 -- U2.RESET
+    VCC_3V3 -- R_SDA -- i2c_sda
+    U2.SDA -- i2c_sda
+    VCC_5V -- U3.VCC
+    U3.GND -- GND
+    VCC_3V3 -- U3.TXD
+    U3.S -- GND
+    U3.CANH -- can_h
+    U3.CANL -- can_l
+
+    // Analog divider feeding the ADC input
+    VCC_5V -- R1 -- adc_sense -- (R2, C1) -- GND
+    adc_sense -- U2.ADC0
+
+    // Verilog RTL block coupled directly to the analog node
+    verilog pwm_drv "hdl/pwm_controller.v" {
+        param DUTY = 50
+        clock 100kHz
+        out pwm_hi -> U2.PWM0 { vhigh: 3.3V, vlow: 0.0V, rout: 50ohm }
+    }
+    U2.PWM0 -- R_LED -- D1.A
+    D1.K -- GND
+
+    constraints {
+        net adc_sense { max_voltage: 3.3V, z0_target: 50ohm }
+        net U2.PWM0 { high_speed: true, max_crosstalk_db: -30 }
+        require decoupling on U2.VDD within 5mm
+    }
+
+    simulate {
+        op
+        ac 1Hz to 1MHz points 40
+        tran 0 to 2ms step 5us
+    }
+
+    test "adc_dc_bias" {
+        voltage adc_sense = 3.33V +- 2%
+    }
+    test "rail_3v3" {
+        voltage VCC_3V3 = 3.3V +- 3%
+    }
+
+    board {
+        size 60mm, 40mm
+        stackup "2L_FR4_1.6mm" { er: 4.5, copper: 35um, dielectric: 1.53mm }
+        plane GND on B.Cu
+        keepout gnd_slot on B.Cu rect(28mm, 5mm, 4mm, 28mm)
+        place U1 at 12mm, 12mm rot 0
+        place U2 at 42mm, 20mm rot 0
+        place U3 at 46mm, 32mm rot 0
+        place R1 at 22mm, 14mm rot 0
+        place R2 at 22mm, 20mm rot 90
+        place C1 at 22mm, 26mm rot 0
+        place C_IN at 6mm, 12mm rot 90
+        place C_OUT at 17mm, 12mm rot 90
+        place R_LED at 32mm, 10mm rot 0
+        place D1 at 36mm, 10mm rot 0
+        place R_SDA at 36mm, 26mm rot 0
+        testpoints auto from tests
+        route all width 0.25mm clearance 0.20mm
+    }
+}
