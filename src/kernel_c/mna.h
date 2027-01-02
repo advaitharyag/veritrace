@@ -62,6 +62,20 @@ int vt_mna_elem_count(const vt_mna *s);
    sources between transient steps). Returns 0 or -1. */
 int vt_mna_set_elem_val(vt_mna *s, int idx, double val);
 
+/* Element by index, or NULL when idx is out of range. */
+const vt_mna_elem *vt_mna_elem_at(const vt_mna *s, int idx);
+
+/* Sets the AC small-signal phasor of a VSRC or ISRC element. */
+int vt_mna_set_elem_ac(vt_mna *s, int idx, double mag, double phase_rad);
+
+/* Evaluates the terminal current [A] of element idx flowing from n_p
+   through the element to n_m at the node voltage vector v (node_count
+   entries, index 0 = ground). Covers R, C, L (DC: zero), DIODE, LED and
+   NMOS (drain current). Returns -1 for elements whose current lives in
+   the branch-current unknowns (VSRC, LDO) or for invalid input. */
+int vt_mna_elem_current(const vt_mna *s, int idx, const double *v,
+                        double *i_out);
+
 /* Per-step callback invoked before each transient step stamps the system.
    Co-simulation uses it to update time-varying Thevenin source values. */
 typedef void (*vt_mna_step_fn)(void *user_data, int step, double t);
@@ -73,9 +87,12 @@ void vt_mna_set_step_hook(vt_mna *s, vt_mna_step_fn fn, void *user_data);
    below 1e-9 A, -1 on failure. iters receives the iteration count. */
 int vt_mna_dc_op(vt_mna *s, double *v_out, int *iters);
 
-/* AC small-signal sweep around the stored DC operating point over
-   log-spaced frequencies from f0 to f1. Devices are linearized at the
-   OP. freqs has n_points entries; mag_db and phase_deg have
+/* AC small-signal sweep around the stored DC operating point (or a fresh
+   DC solve when none is stored) over log-spaced frequencies from f0 to
+   f1. Devices are linearized at the OP; the LDO is its output resistance
+   and supplies no branch unknown. VSRC and ISRC elements carry the AC
+   phasor set by vt_mna_set_elem_ac. freqs has n_points entries; mag_db
+   and phase_deg have
    n_points * node_count entries, row-major by frequency then node.
    Returns 0 or -1. */
 int vt_mna_ac_sweep(vt_mna *s, double f0, double f1, int n_points,
@@ -83,7 +100,10 @@ int vt_mna_ac_sweep(vt_mna *s, double f0, double f1, int n_points,
 
 /* Transient analysis with trapezoidal companion models for C and L and
    Newton-Raphson for nonlinear devices at every step. The first time
-   point applies element initial conditions v0/i0. t_arr holds n_steps+1
+   point applies element initial conditions v0/i0; when those conflict
+   with the rest of the network (for example a capacitor at v0 across an
+   ideal source) the DC operating point is used as the initial state
+   instead, so the circuit starts in steady state. t_arr holds n_steps+1
    entries; v_arr holds (n_steps+1) * node_count entries, row-major by
    time then node. Returns the step count, or -1 on failure. */
 int vt_mna_transient(vt_mna *s, double t0, double t1, double dt,

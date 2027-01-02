@@ -274,6 +274,61 @@ int vt_mna_set_elem_val(vt_mna *s, int idx, double val) {
     return 0;
 }
 
+const vt_mna_elem *vt_mna_elem_at(const vt_mna *s, int idx) {
+    if (!s || idx < 0 || idx >= s->elem_count) {
+        return NULL;
+    }
+    return &s->elems[idx];
+}
+
+int vt_mna_set_elem_ac(vt_mna *s, int idx, double mag, double phase_rad) {
+    if (!s || idx < 0 || idx >= s->elem_count) {
+        return -1;
+    }
+    if (s->elems[idx].kind != VT_MNA_VSRC && s->elems[idx].kind != VT_MNA_ISRC) {
+        return -1;
+    }
+    s->elems[idx].ac_mag = mag;
+    s->elems[idx].ac_phase = phase_rad;
+    return 0;
+}
+
+int vt_mna_elem_current(const vt_mna *s, int idx, const double *v,
+                        double *i_out) {
+    const vt_mna_elem *e;
+    double vp, vm;
+
+    if (!s || !v || !i_out || idx < 0 || idx >= s->elem_count) {
+        return -1;
+    }
+    e = &s->elems[idx];
+    vp = v[e->n_p];
+    vm = v[e->n_m];
+    switch (e->kind) {
+    case VT_MNA_R:
+        *i_out = (vp - vm) / e->val;
+        return 0;
+    case VT_MNA_C:
+    case VT_MNA_L:
+        *i_out = 0.0;
+        return 0;
+    case VT_MNA_DIODE:
+    case VT_MNA_LED: {
+        double g;
+        *i_out = diode_i_g(vp - vm, e, &g);
+        return 0;
+    }
+    case VT_MNA_NMOS: {
+        double id, gds, gm;
+        nmos_model(e, v[e->n_g] - vm, vp - vm, &id, &gds, &gm);
+        *i_out = id;
+        return 0;
+    }
+    default:
+        return -1;
+    }
+}
+
 void vt_mna_set_step_hook(vt_mna *s, vt_mna_step_fn fn, void *user_data) {
     if (!s) {
         return;
@@ -418,51 +473,22 @@ static void dc_build(vt_mna *s, const double *x, int nv,
     }
 }
 
-int vt_mna_dc_op(vt_mna *s, double *v_out, int *iters) {
-    int nv, nb, n, i, e, iter = 0, ret = -1;
-    int *bmap = NULL;
-    double *x = NULL, *F = NULL, *dx = NULL, *rhs = NULL;
+/* Damped Newton solve of the DC system. x holds the node voltages
+   (x[0] = node 1) followed by the branch currents mapped by bmap, which
+   assigns slots to VSRC, L and LDO elements. */
+static int dc_newton(vt_mna *s, int nv, int nb, const int *bmap, double *x,
+                     int *iters) {
+    int n = nv + nb, i, iter = 0, ret = -1;
+    double *F = NULL, *dx = NULL, *rhs = NULL;
     vt_mat *J = NULL;
 
-    if (!s || !v_out) {
-        return -1;
-    }
-    nv = s->node_count - 1;
-    if (nv <= 0) {
-        v_out[0] = 0.0;
-        if (iters) *iters = 0;
-        return 0;
-    }
-    nb = 0;
-    for (e = 0; e < s->elem_count; e++) {
-        int k = s->elems[e].kind;
-        if (k == VT_MNA_VSRC || k == VT_MNA_L || k == VT_MNA_LDO) {
-            nb++;
-        }
-    }
-    n = nv + nb;
-    bmap = (int *)malloc(sizeof(int) * (size_t)(s->elem_count > 0 ? s->elem_count : 1));
-    x = (double *)calloc((size_t)n, sizeof(double));
     F = (double *)calloc((size_t)n, sizeof(double));
     dx = (double *)calloc((size_t)n, sizeof(double));
     rhs = (double *)calloc((size_t)n, sizeof(double));
     J = vt_mat_new(n, n);
-    if (!bmap || !x || !F || !dx || !rhs || !J) {
+    if (!F || !dx || !rhs || !J) {
         goto done;
     }
-    {
-        int b = 0;
-        for (e = 0; e < s->elem_count; e++) {
-            int k = s->elems[e].kind;
-            if (k == VT_MNA_VSRC || k == VT_MNA_L || k == VT_MNA_LDO) {
-                bmap[e] = b++;
-            } else {
-                bmap[e] = -1;
-            }
-        }
-    }
-
-    iter = 0;
     for (; iter < VT_MNA_MAX_ITER; iter++) {
         double mx = 0.0, scale, res = 0.0;
 
@@ -495,9 +521,61 @@ int vt_mna_dc_op(vt_mna *s, double *v_out, int *iters) {
         }
         if (res < VT_MNA_RES_TOL) {
             ret = 0;
+            iter++;
             break;
         }
     }
+done:
+    if (iters) {
+        *iters = iter;
+    }
+    free(F);
+    free(dx);
+    free(rhs);
+    vt_mat_free(J);
+    return ret;
+}
+
+int vt_mna_dc_op(vt_mna *s, double *v_out, int *iters) {
+    int nv, nb, i, e, iter = 0, ret;
+    int *bmap = NULL;
+    double *x = NULL;
+
+    if (!s || !v_out) {
+        return -1;
+    }
+    nv = s->node_count - 1;
+    if (nv <= 0) {
+        v_out[0] = 0.0;
+        if (iters) *iters = 0;
+        return 0;
+    }
+    nb = 0;
+    for (e = 0; e < s->elem_count; e++) {
+        int k = s->elems[e].kind;
+        if (k == VT_MNA_VSRC || k == VT_MNA_L || k == VT_MNA_LDO) {
+            nb++;
+        }
+    }
+    bmap = (int *)malloc(sizeof(int) * (size_t)(s->elem_count > 0 ? s->elem_count : 1));
+    x = (double *)calloc((size_t)(nv + nb), sizeof(double));
+    if (!bmap || !x) {
+        free(bmap);
+        free(x);
+        return -1;
+    }
+    {
+        int b = 0;
+        for (e = 0; e < s->elem_count; e++) {
+            int k = s->elems[e].kind;
+            if (k == VT_MNA_VSRC || k == VT_MNA_L || k == VT_MNA_LDO) {
+                bmap[e] = b++;
+            } else {
+                bmap[e] = -1;
+            }
+        }
+    }
+    ret = dc_newton(s, nv, nb, bmap, x, &iter);
     if (ret == 0) {
         v_out[0] = 0.0;
         for (i = 0; i < nv; i++) {
@@ -512,16 +590,11 @@ int vt_mna_dc_op(vt_mna *s, double *v_out, int *iters) {
             }
         }
     }
-done:
     if (iters) {
-        *iters = ret == 0 ? iter + 1 : iter;
+        *iters = iter;
     }
     free(bmap);
     free(x);
-    free(F);
-    free(dx);
-    free(rhs);
-    vt_mat_free(J);
     return ret;
 }
 
@@ -554,6 +627,7 @@ int vt_mna_ac_sweep(vt_mna *s, double f0, double f1, int n_points,
         }
         free(tmp);
     }
+    /* the LDO is linearized as its output resistance here, no branch unknown */
     nb = 0;
     for (e = 0; e < s->elem_count; e++) {
         if (s->elems[e].kind == VT_MNA_VSRC) {
@@ -586,6 +660,10 @@ int vt_mna_ac_sweep(vt_mna *s, double f0, double f1, int n_points,
         for (j = 0; j < n; j++) {
             rhs[j].re = 0.0;
             rhs[j].im = 0.0;
+        }
+        /* Gmin on every node keeps floating nets solvable, as in DC */
+        for (j = 0; j < nv; j++) {
+            vt_cmat_add(J, j, j, VT_MNA_GMIN, 0.0);
         }
         for (e = 0; e < s->elem_count; e++) {
             const vt_mna_elem *el = &s->elems[e];
@@ -785,6 +863,50 @@ static void tran_build_ic(vt_mna *s, const double *x, int nv,
     }
 }
 
+/* Newton solve of the t0 system; returns 0 when the residual falls below
+   tolerance, -1 on a singular Jacobian or exhausted iterations. */
+static int ic_solve(vt_mna *s, int nv, int n_ic, const int *bmap_ic,
+                    double *xic, double *Fic, double *dxic, double *rhsic,
+                    vt_mat *Jic) {
+    int i, iter;
+
+    for (iter = 0; iter < VT_MNA_MAX_ITER; iter++) {
+        double mx = 0.0, scale, res = 0.0;
+
+        tran_build_ic(s, xic, nv, bmap_ic, Fic, Jic);
+        for (i = 0; i < n_ic; i++) {
+            rhsic[i] = -Fic[i];
+        }
+        if (vt_mat_lu_factor(Jic) != 0) {
+            return -1;
+        }
+        if (vt_mat_lu_solve(Jic, rhsic, dxic) != 0) {
+            return -1;
+        }
+        for (i = 0; i < n_ic; i++) {
+            double a = fabs(dxic[i]);
+            if (a > mx) {
+                mx = a;
+            }
+        }
+        scale = (mx > VT_MNA_STEP_LIMIT) ? VT_MNA_STEP_LIMIT / mx : 1.0;
+        for (i = 0; i < n_ic; i++) {
+            xic[i] += scale * dxic[i];
+        }
+        tran_build_ic(s, xic, nv, bmap_ic, Fic, Jic);
+        for (i = 0; i < n_ic; i++) {
+            double a = fabs(Fic[i]);
+            if (a > res) {
+                res = a;
+            }
+        }
+        if (res < VT_MNA_RES_TOL) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int vt_mna_transient(vt_mna *s, double t0, double t1, double dt,
                      double *t_arr, double *v_arr) {
     int nv, nb, n, n_steps, i, e, step, iter, ret = -1;
@@ -812,7 +934,8 @@ int vt_mna_transient(vt_mna *s, double t0, double t1, double dt,
 
     nb = 0;
     for (e = 0; e < s->elem_count; e++) {
-        if (s->elems[e].kind == VT_MNA_VSRC) {
+        int k = s->elems[e].kind;
+        if (k == VT_MNA_VSRC || k == VT_MNA_LDO) {
             nb++;
         }
     }
@@ -829,17 +952,22 @@ int vt_mna_transient(vt_mna *s, double t0, double t1, double dt,
     {
         int b = 0;
         for (e = 0; e < s->elem_count; e++) {
-            bmap[e] = (s->elems[e].kind == VT_MNA_VSRC) ? b++ : -1;
+            int k = s->elems[e].kind;
+            bmap[e] = (k == VT_MNA_VSRC || k == VT_MNA_LDO) ? b++ : -1;
         }
     }
 
-    /* t0: solve with initial-condition stamps, then seed histories. */
+    /* t0: solve with initial-condition stamps, then seed histories. When
+       the explicit initial conditions conflict with the network (a
+       capacitor at v0 across an ideal rail) the DC operating point is
+       taken as the initial state instead: the circuit then starts in
+       steady state. */
     {
-        int n_ic = n;
+        int ok, nc = 0, n_ic;
         vt_mat *Jic = NULL;
         double *xic = NULL, *Fic = NULL, *dxic = NULL, *rhsic = NULL;
         int *bmap_ic = NULL;
-        int nc = 0;
+        size_t ne = (size_t)(s->elem_count > 0 ? s->elem_count : 1);
 
         for (e = 0; e < s->elem_count; e++) {
             if (s->elems[e].kind == VT_MNA_C) {
@@ -852,7 +980,7 @@ int vt_mna_transient(vt_mna *s, double t0, double t1, double dt,
         Fic = (double *)calloc((size_t)n_ic, sizeof(double));
         dxic = (double *)calloc((size_t)n_ic, sizeof(double));
         rhsic = (double *)calloc((size_t)n_ic, sizeof(double));
-        bmap_ic = (int *)malloc(sizeof(int) * (size_t)(s->elem_count > 0 ? s->elem_count : 1));
+        bmap_ic = (int *)malloc(sizeof(int) * ne);
         if (!Jic || !xic || !Fic || !dxic || !rhsic || !bmap_ic) {
             free(Jic); free(xic); free(Fic); free(dxic); free(rhsic); free(bmap_ic);
             goto done;
@@ -860,75 +988,90 @@ int vt_mna_transient(vt_mna *s, double t0, double t1, double dt,
         {
             int cslot = 0;
             for (e = 0; e < s->elem_count; e++) {
-                if (s->elems[e].kind == VT_MNA_VSRC) {
-                    bmap_ic[e] = cslot++;
-                } else if (s->elems[e].kind == VT_MNA_C) {
+                int k = s->elems[e].kind;
+                if (k == VT_MNA_VSRC || k == VT_MNA_C || k == VT_MNA_LDO) {
                     bmap_ic[e] = cslot++;
                 } else {
                     bmap_ic[e] = -1;
                 }
             }
         }
-        iter = 0;
-        {
-            int ok = -1;
-            for (; iter < VT_MNA_MAX_ITER; iter++) {
-                double mx = 0.0, scale, res = 0.0;
-                tran_build_ic(s, xic, nv, bmap_ic, Fic, Jic);
-                for (i = 0; i < n_ic; i++) {
-                    rhsic[i] = -Fic[i];
+        ok = ic_solve(s, nv, n_ic, bmap_ic, xic, Fic, dxic, rhsic, Jic);
+        if (ok == 0) {
+            t_arr[0] = t0;
+            v_arr[0] = 0.0;
+            for (i = 0; i < nv; i++) {
+                v_arr[i + 1] = xic[i];
+                x[i] = xic[i];
+            }
+            for (e = 0; e < s->elem_count; e++) {
+                int k = s->elems[e].kind;
+                const vt_mna_elem *el = &s->elems[e];
+                if (k == VT_MNA_C) {
+                    /* stamped as a v0 source: its solved branch current is
+                       the true t0 capacitor current */
+                    s->hist_c_v[e] = el->v0;
+                    s->hist_c_i[e] = xic[nv + bmap_ic[e]];
+                } else if (k == VT_MNA_L) {
+                    s->hist_l_v[e] = node_v(xic, el->n_p) - node_v(xic, el->n_m);
+                    s->hist_l_i[e] = el->i0;
+                } else if (k == VT_MNA_VSRC || k == VT_MNA_LDO) {
+                    x[nv + bmap[e]] = xic[nv + bmap_ic[e]];
                 }
-                if (vt_mat_lu_factor(Jic) != 0) {
-                    break;
+            }
+        } else {
+            int nb_dc = 0;
+            int *bmap_dc = (int *)malloc(sizeof(int) * ne);
+            double *xdc = NULL;
+            for (e = 0; e < s->elem_count; e++) {
+                int k = s->elems[e].kind;
+                if (k == VT_MNA_VSRC || k == VT_MNA_L || k == VT_MNA_LDO) {
+                    nb_dc++;
                 }
-                if (vt_mat_lu_solve(Jic, rhsic, dxic) != 0) {
-                    break;
+            }
+            xdc = (double *)calloc((size_t)(nv + nb_dc), sizeof(double));
+            ok = -1;
+            if (bmap_dc && xdc) {
+                int b = 0;
+                for (e = 0; e < s->elem_count; e++) {
+                    int k = s->elems[e].kind;
+                    bmap_dc[e] = (k == VT_MNA_VSRC || k == VT_MNA_L ||
+                                  k == VT_MNA_LDO)
+                                     ? b++
+                                     : -1;
                 }
-                for (i = 0; i < n_ic; i++) {
-                    double a = fabs(dxic[i]);
-                    if (a > mx) {
-                        mx = a;
+                ok = dc_newton(s, nv, nb_dc, bmap_dc, xdc, &iter);
+            }
+            if (ok == 0) {
+                t_arr[0] = t0;
+                v_arr[0] = 0.0;
+                for (i = 0; i < nv; i++) {
+                    v_arr[i + 1] = xdc[i];
+                    x[i] = xdc[i];
+                }
+                for (e = 0; e < s->elem_count; e++) {
+                    int k = s->elems[e].kind;
+                    const vt_mna_elem *el = &s->elems[e];
+                    double v_el = node_v(xdc, el->n_p) -
+                                  node_v(xdc, el->n_m);
+                    if (k == VT_MNA_C) {
+                        s->hist_c_v[e] = v_el;
+                        s->hist_c_i[e] = 0.0;
+                    } else if (k == VT_MNA_L) {
+                        s->hist_l_v[e] = v_el;
+                        s->hist_l_i[e] = xdc[nv + bmap_dc[e]];
+                    } else if (k == VT_MNA_VSRC || k == VT_MNA_LDO) {
+                        x[nv + bmap[e]] = xdc[nv + bmap_dc[e]];
                     }
                 }
-                scale = (mx > VT_MNA_STEP_LIMIT) ? VT_MNA_STEP_LIMIT / mx : 1.0;
-                for (i = 0; i < n_ic; i++) {
-                    xic[i] += scale * dxic[i];
-                }
-                tran_build_ic(s, xic, nv, bmap_ic, Fic, Jic);
-                for (i = 0; i < n_ic; i++) {
-                    double a = fabs(Fic[i]);
-                    if (a > res) {
-                        res = a;
-                    }
-                }
-                if (res < VT_MNA_RES_TOL) {
-                    ok = 0;
-                    break;
-                }
             }
-            if (ok != 0) {
-                free(Jic); free(xic); free(Fic); free(dxic); free(rhsic); free(bmap_ic);
-                goto done;
-            }
-        }
-        t_arr[0] = t0;
-        v_arr[0] = 0.0;
-        for (i = 0; i < nv; i++) {
-            v_arr[i + 1] = xic[i];
-        }
-        for (e = 0; e < s->elem_count; e++) {
-            if (s->elems[e].kind == VT_MNA_C) {
-                /* the IC solve stamps C as a v0 source; its solved branch
-                   current is the true t0 capacitor current */
-                s->hist_c_v[e] = s->elems[e].v0;
-                s->hist_c_i[e] = xic[nv + bmap_ic[e]];
-            } else if (s->elems[e].kind == VT_MNA_L) {
-                s->hist_l_v[e] = node_v(xic, s->elems[e].n_p) -
-                                 node_v(xic, s->elems[e].n_m);
-                s->hist_l_i[e] = s->elems[e].i0;
-            }
+            free(bmap_dc);
+            free(xdc);
         }
         free(Jic); free(xic); free(Fic); free(dxic); free(rhsic); free(bmap_ic);
+        if (ok != 0) {
+            goto done;
+        }
     }
 
     for (step = 1; step <= n_steps; step++) {
